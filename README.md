@@ -60,9 +60,13 @@ bash /root/install.sh --check
 | Network after reboot | `dhcp` 有线自动获取地址，`static` 有线固定 IPv4，`wifi` 为 WPA2 个人网络 |
 | Disk number | 按编号选择整盘，无默认项。`q` 退出 |
 
-**网络配置**只应用到新系统。固定 IPv4 需要选择网卡并填写 CIDR 地址、同子网网关和 DNS，连接绑定网卡 MAC。Wi-Fi 需要填写 SSID 并稍后输入两次口令。脚本不读取 ISO 中保存的无线凭据。NetworkManager 的连接文件保存在 `/etc/NetworkManager/system-connections/`，权限为 `0600`。其中的 Wi-Fi PSK 等同于可用的网络凭据，请保护好它。企业无线、PPPoE、VLAN 和桥接不在向导支持范围内。
+**网络配置**只应用到新系统。固定 IPv4 需要选择网卡并填写 CIDR 地址、同子网网关和 DNS，连接绑定网卡 MAC。Wi-Fi 需要填写 SSID，稍后输入两次 WPA2 口令（8–63 字节）或 64 位十六进制预共享密钥。脚本不读取 ISO 中保存的无线凭据。NetworkManager 的连接文件保存在 `/etc/NetworkManager/system-connections/`，权限为 `0600`。其中的 Wi-Fi PSK 等同于可用的网络凭据，请保护好它。企业无线、PPPoE、VLAN 和桥接不在向导支持范围内。
 
-**复核计划**时，`e` 重新填写配置，`d` 只换磁盘，回车或 `q` 取消，`c` 继续设置密码。root 与普通用户密码须不同，每组输入两次，不回显。使用足够长的随机密码或口令短语。安装器通过 ISO 自带的 Python 和 libxcrypt 生成带盐的 yescrypt 哈希，通过标准输入传给目标系统的 `chpasswd -e`。账户密码不写入配置文件、命令参数或进度日志。长度要求为 12–255 字节。
+**复核计划**时，`e` 重新填写配置，`d` 只换磁盘，回车或 `q` 取消，`c` 继续设置密码。
+
+**账户密码**分别输入两次，不回显。脚本不限制长度、字符或复杂度，允许 root 和普通用户使用相同密码，也接受纯空格或空输入。连续两次回车会设置空密码。建议使用不同的强密码，尤其是启用 SSH 时。系统登录策略仍然生效，空密码可能无法登录。
+
+安装器通过 ISO 自带的 Python 和 libxcrypt 为两个账户分别生成带随机盐的 yescrypt 哈希，通过标准输入交给目标系统的 `chpasswd -e`。明文密码不写入配置文件、命令参数或进度日志。如果输入超出 [libxcrypt 能处理的范围](https://man.archlinux.org/man/crypt.3.en)，向导会在清盘前要求重新输入。
 
 **最终确认**时，只有输入屏幕要求的完整短语（例如 `ERASE /dev/vda`）并通过设备复核才开始写盘。确认后无需值守，不要热插拔磁盘或并行挂载。安装失败时不要直接重新运行，重新确认会再次清盘。
 

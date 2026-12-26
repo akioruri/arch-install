@@ -174,7 +174,7 @@ crypt.argtypes = [c.c_char_p, c.c_char_p]
 crypt.restype = c.c_char_p
 setting = salt(b"$y$", 0, None, 0)
 secret = sys.stdin.buffer.read()
-if not setting or not secret or b"\0" in secret:
+if not setting or b"\0" in secret:
     sys.exit(1)
 digest = crypt(secret, setting)
 if not digest or not digest.startswith(b"$y$"):
@@ -184,47 +184,43 @@ print(digest.decode("ascii"))
 }
 
 read_secret() {
-    local LC_ALL=C label=$1 first second
+    local LC_ALL=C label=$1 first second digest
     while :; do
         printf '%s (hidden): ' "$label"
         IFS= read -rs first || die "Input closed."
         printf '\n'
-        if [[ $2 == wifi ]]; then
-            [[ $first =~ ^[[:print:]]{8,63}$ ]] || { echo "Use 8-63 printable ASCII characters."; continue; }
-        else
-            if (( ${#first} < 12 || ${#first} > 255 )) || [[ $first =~ ^[[:space:]]+$ ]]; then
-                echo "Use a strong passphrase of 12-255 bytes."
-                continue
-            fi
-            if [[ $2 == user && $first == "$root_secret" ]]; then
-                echo "Use a different password for the regular user."
-                continue
-            fi
-        fi
         printf 'Confirm %s: ' "$label"
         IFS= read -rs second || die "Input closed."
         printf '\n'
         [[ $first == "$second" ]] || { echo "Passwords do not match. Try again."; continue; }
         case $2 in
-            root) root_secret=$first ;;
-            user) account_hash=$(printf '%s' "$first" | hash_password) ;;
+            root|user)
+                if ! digest=$(printf '%s' "$first" | hash_password); then
+                    echo "The system could not hash this password. Try again."
+                    continue
+                fi
+                [[ $digest == \$y\$* ]] || die "Password hashing failed."
+                if [[ $2 == root ]]; then root_hash=$digest; else account_hash=$digest; fi ;;
             wifi)
-                wifi_psk=$(printf '%s\n' "$first" | wpa_passphrase "$ssid" |
-                    awk -F= '/^[[:space:]]*psk=/ {print $2}')
-                [[ $wifi_psk =~ ^[0-9a-f]{64}$ ]] || die "Could not prepare the wireless key." ;;
+                # A raw WPA2 key is already a PSK. Never truncate it to a passphrase.
+                if [[ $first =~ ^[[:xdigit:]]{64}$ ]]; then
+                    wifi_psk=$first
+                elif (( ${#first} < 8 || ${#first} > 63 )) ||
+                     ! wifi_psk=$(printf '%s\n' "$first" | wpa_passphrase "$ssid" |
+                         awk -F= '/^[[:space:]]*psk=/ {print $2}') ||
+                     [[ ! $wifi_psk =~ ^[0-9a-f]{64}$ ]]; then
+                    echo "WPA2 needs an 8-63 byte passphrase or a 64-digit hexadecimal key."
+                    continue
+                fi ;;
         esac
         return
     done
 }
 
 passwords() {
-    local root_secret
-    if [[ $network == wifi ]]; then read_secret 'Wi-Fi passphrase' wifi; fi
+    if [[ $network == wifi ]]; then read_secret 'Wi-Fi passphrase or PSK' wifi; fi
     read_secret 'Password for root' root
     read_secret "Password for $account" user
-    root_hash=$(printf '%s' "$root_secret" | hash_password)
-    unset root_secret
-    [[ $root_hash == \$y\$* && $account_hash == \$y\$* ]] || die "Password hashing failed."
 }
 
 # Storage safety. Every error must also abort when called in an if/subshell.
@@ -644,6 +640,7 @@ configure_system() {
     target visudo -c
     printf 'root:%s\n%s:%s\n' "$root_hash" "$account" "$account_hash" | target chpasswd -e
     unset root_hash account_hash
+    # shellcheck disable=SC2016  # Expand HOME in the target user's shell.
     target runuser -u "$account" -- bash -c '
         set -eu
         cd "$HOME"
@@ -979,7 +976,7 @@ main() {
     fi
     if [[ $mode == plan ]]; then ask_settings; ask_network; summary; return; fi
 
-    unset root_hash account_hash root_secret first second wifi_psk
+    unset root_hash account_hash first second digest wifi_psk
     check_environment
     check_clock
     while :; do
@@ -1173,19 +1170,26 @@ INPUT
     review <<< c
     [[ $edit == no ]]
     ( review <<< ''; exit 1 )
-    hash_password() { cat >/dev/null; printf '%s' "\$y\$test"; }
-    network=dhcp
-    passwords <<'INPUT'
-too short
-a long sample password
-not a match
-another sample password
-another sample password
-another sample password
-new passphrase!
-new passphrase!
-INPUT
-    [[ $root_hash == "\$y\$test" && $account_hash == "\$y\$test" ]]
+    (
+        hash_password() {
+            local value
+            value=$(cat)
+            [[ $value != unhashable ]] || return 1
+            printf '%s' "\$y\$test-${#value}"
+        }
+        network=dhcp
+        passwords <<< $'typo\nx\nx\nx\nx\nx'
+        [[ $root_hash == "\$y\$test-1" && $account_hash == "$root_hash" ]]
+        passwords <<< $'\n\n   \n   '
+        [[ $root_hash == "\$y\$test-0" && $account_hash == "\$y\$test-3" ]]
+        printf -v long_password '%0300d' 1
+        passwords < <(printf '%s\n' unhashable unhashable "$long_password" "$long_password" a a)
+        [[ $root_hash == "\$y\$test-300" && $account_hash == "\$y\$test-1" ]]
+        network=wifi
+        printf -v key '%064d' 1
+        passwords < <(printf '%s\n' "$key" "$key" a a b b)
+        [[ $wifi_psk == "$key" && $account_hash == "\$y\$test-1" ]]
+    ) >/dev/null
     rebooted=no
     systemctl() { [[ $* == reboot ]] && rebooted=yes; }
     ask_reboot <<< ''
