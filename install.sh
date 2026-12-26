@@ -12,6 +12,8 @@ readonly cernet_server='https://mirrors.cernet.edu.cn/archlinux/$repo/os/$arch'
 readonly tuna_server='https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch'
 # shellcheck disable=SC2016
 readonly cn_server='https://mirrors.cernet.edu.cn/archlinuxcn/$arch'
+readonly ntp_server=cn.pool.ntp.org
+readonly ntp_config=systemd/timesyncd.conf.d/90-arch-install.conf
 readonly gib=1073741824
 readonly esp_type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
 readonly swap_type=0657FD6D-A4AB-43C4-84E5-0933C84B4F4F
@@ -426,21 +428,37 @@ check_environment() {
     chmod 0711 "$work"
 }
 
+render_timesyncd() {
+    # Clear previously configured servers before selecting the pool.
+    printf '[Time]\nNTP=\nNTP=%s\n' "$ntp_server"
+}
+
+write_timesyncd() {
+    local file=$1/$ntp_config
+    mkdir -p "${file%/*}"
+    render_timesyncd > "$file"
+}
+
+sync_clock() {
+    local until_time
+    # Restart even on retry so the ISO does not keep a previous polling delay.
+    systemctl restart systemd-timesyncd.service || return 1
+    until_time=$((SECONDS + 45))
+    while (( SECONDS < until_time )); do
+        if [[ $(timedatectl show -p NTPSynchronized --value) == yes ]]; then return 0; fi
+        sleep 2
+    done
+    return 1
+}
+
 check_clock() {
-    local choice until_time
-    if [[ $(timedatectl show -p NTPSynchronized --value) == yes ]]; then return; fi
-    if [[ $mode == install ]]; then
-        timedatectl set-ntp true || warn "Could not start NTP."
-    fi
+    local choice
+    write_timesyncd /run
     while :; do
-        echo "Waiting for network time synchronization..."
-        until_time=$((SECONDS + 45))
-        while (( SECONDS < until_time )); do
-            if [[ $(timedatectl show -p NTPSynchronized --value) == yes ]]; then return; fi
-            sleep 2
-        done
+        echo "Checking network time with $ntp_server..."
+        if sync_clock; then return; fi
         date -u
-        warn "NTP is not synchronized. An incorrect clock can break HTTPS and package verification."
+        warn "Could not verify NTP synchronization. An incorrect clock can break HTTPS and package verification."
         read -r -p 'Retry, confirm the displayed UTC time is correct, or quit? [r/c/Q]: ' choice || die "Input closed."
         case $choice in
             c|C)
@@ -612,6 +630,7 @@ install_base() {
 configure_system() {
     target ln -sf "/usr/share/zoneinfo/$zone" /etc/localtime
     target hwclock --systohc
+    write_timesyncd /mnt/etc
     sed -i 's/^#en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /mnt/etc/locale.gen
     target locale-gen
     echo 'LANG=en_US.UTF-8' > /mnt/etc/locale.conf
@@ -840,6 +859,7 @@ verify_system() {
     fi
     [[ $(readlink /mnt/etc/localtime) == "/usr/share/zoneinfo/$zone" && $(cat /mnt/etc/hostname) == "$host" ]] ||
         die "Unexpected time zone or hostname."
+    render_timesyncd | cmp - "/mnt/etc/$ntp_config" || die "Unexpected NTP configuration."
     target locale -a | grep -ixE 'en_US[.]utf-?8' >/dev/null || die "Missing en_US.UTF-8."
     grep -Fxq 'LANG=en_US.UTF-8' /mnt/etc/locale.conf || die "Unexpected system locale."
     target test -x /usr/bin/nu
@@ -861,6 +881,7 @@ verify_system() {
 
 summary() {
     printf '\nHost: %s | User: %s | Time zone: %s | Locale: en_US.UTF-8\n' "$host" "$account" "$zone"
+    printf 'NTP server: %s\n' "$ntp_server"
     printf 'GPT: EFI 1 GiB | swap %s GiB | rest Btrfs (zstd:3)\n' "$swap"
     printf 'systemd-boot fallback=%s | SSH=%s | mirror=%s | multilib=%s\n' "$fallback" "$ssh" "$mirror" "$multilib"
     printf 'Community repository: [archlinuxcn] %s\n' "$cn_server"
@@ -1016,6 +1037,19 @@ self_test() (
     [[ $mirror == cernet ]]
     render_mirrors | grep -Fx "Server = $cernet_server" >/dev/null
     render_cn | grep -Fx "Server = $cn_server" >/dev/null
+    [[ $(render_timesyncd) == $'[Time]\nNTP=\nNTP=cn.pool.ntp.org' ]]
+    (
+        sync_attempts=0
+        write_timesyncd() { [[ $1 == /run ]]; }
+        systemctl() {
+            [[ $* == 'restart systemd-timesyncd.service' ]] || exit 1
+            sync_attempts=$((sync_attempts + 1))
+        }
+        timedatectl() { if (( sync_attempts == 2 )); then echo yes; else echo no; fi; }
+        sleep() { SECONDS=$((SECONDS + 46)); }
+        check_clock <<< r >/dev/null 2>&1
+        [[ $sync_attempts == 2 ]]
+    )
     for field in host account zone swap ssh fallback multilib network; do
         reject ask "$field" "$field" <<< ''
     done

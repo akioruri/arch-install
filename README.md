@@ -39,7 +39,9 @@ bash /root/install.sh --check
 
 预检会在 ISO 的 `/run` 中准备临时 pacman 数据库和缓存，等待安装介质的签名密钥环就绪，下载仓库数据库和社区密钥环包。它不会事先下载所有系统包。正式安装会利用本次运行的缓存，下载失败最多自动重试两次，请保持联网和供电。
 
-如果网络时间迟迟未同步，脚本会显示 UTC 时间。输入 `r` 重新等待，回车退出。只有准确核对时间后才可输入 `c` 继续。这会解除 ISO 中可能阻塞密钥环初始化的时间等待，对预检和正式安装都生效。
+预检和正式安装都会在 ISO 的 `/run/systemd/timesyncd.conf.d/` 写入临时配置并重启 `systemd-timesyncd`，使用 `cn.pool.ntp.org` 对时。临时配置随重启消失。若对时失败，脚本会显示 UTC 时间。输入 `r` 重启对时服务并立即重试，回车或 `q` 退出。只有核对时间准确后才可输入 `c` 继续，这会解除 ISO 中可能阻塞密钥环初始化的时间等待。
+
+新系统会启用 `systemd-timesyncd`，并在 [时间同步配置](https://man.archlinux.org/man/timesyncd.conf.5.en) `/etc/systemd/timesyncd.conf.d/90-arch-install.conf` 中写入同一地址。时区仍由你在向导中选择。
 
 ## 安装向导
 
@@ -117,7 +119,7 @@ Server = https://mirrors.cernet.edu.cn/archlinuxcn/$arch
 | 现象 | 处理方式 |
 |---|---|
 | curl 返回 404 | 检查仓库、分支和文件名，确认对应版本已推送且可公开读取 |
-| NTP 无法同步 | 确认网络、DNS 和 UTC 时间。仅当显示时间准确时才确认继续，否则修正后重试 |
+| NTP 无法同步 | 用 `timedatectl timesync-status` 查看服务器和收包数。用 `getent ahostsv4 cn.pool.ntp.org` 检查 DNS，确认代理或防火墙允许 NTP 流量（UDP 123）。修复后按 `r` 重试 |
 | 仓库预检失败 | 检查网络、时间与 ISO 版本。`r` 重试，`m` 更换官方镜像。更换官方镜像不会改变 archlinuxcn 的地址 |
 | 密钥环或签名错误 | 使用近期官方 ISO，核对时间及镜像同步状态。不要关闭签名检查 |
 | `Reconciling trust and revocations` | 两个密钥环的导入结果需要复核。请等待脚本重新应用信任和撤销名单，检查失败时不要强行重启 |
@@ -138,6 +140,7 @@ findmnt -t btrfs,vfat
 swapon --show
 systemctl --failed
 systemctl is-active NetworkManager systemd-timesyncd
+timedatectl timesync-status
 nmcli device status
 ```
 
